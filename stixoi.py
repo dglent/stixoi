@@ -4,13 +4,25 @@ from bs4 import BeautifulSoup
 import requests
 import dbus
 from operator import itemgetter
+from requests.exceptions import RequestException
+from urllib.parse import urlencode
 
 
 class Stixoi():
     def __init__(self):
         self.session = requests.Session()
-        user_agent = 'Mozilla/5.0 (X11; Linux)'
-        self.session.headers.update({'user-agent': user_agent})
+        self.session.headers.update(
+            {
+                'User-Agent': (
+                    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                    '(KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36'
+                ),
+                'Accept': (
+                    'text/html,application/xhtml+xml,application/xml;q=0.9,'
+                    'image/avif,image/webp,*/*;q=0.8'
+                ),
+            }
+        )
         self.url = 'https://www.greekstixoi.gr/?s='
         self.now_playing()
         self.search_parser()
@@ -51,33 +63,19 @@ class Stixoi():
         self.year = str(metadata.get('year'))
 
     def search_songs(self):
-        string_to_search = ''
-        for i in self.title:
-            i = i.replace("'", " ")  # replace apostrophe with space
-            gramma = repr(i.encode('utf-8'))
-            gramma = gramma.replace('''b"'"''', '%27')
-            gramma = gramma.replace("b'", "", 1)
-            gramma = gramma.replace("\\x", "%")
-            gramma = gramma.replace("'", "")
-            gramma = gramma.replace(' ', '+')
-            gramma = gramma.replace('(', '')
-            gramma = gramma.replace(')', '')
-
-            string_to_search += gramma
         print('--------------------------------')
         print(f'| Τίτλος: {self.title}')
         print(f'| Καλλιτέχνης: {self.artist}')
         print(f'| Δίσκος: {self.album}')
         print(f'| Έτος: {self.year}')
         print('---------------------------------')
-        search_string_url = self.title
-        search_string_url = search_string_url.replace("'", "+")  # replace apostrophe with +
-        search_string_url = search_string_url.replace('(', '')
-        search_string_url = search_string_url.replace(')', '')
-        url = self.url + search_string_url
-        print('URL αναζήτησης: ', f'{self.url}{string_to_search}')
+        search_query = self.title.replace('(', '').replace(')', '')
+        url = f'https://www.greekstixoi.gr/?{urlencode({"s": search_query})}'
+        print('URL αναζήτησης: ', url)
         self.songs = []
         html = self.get_html(url)
+        if not html:
+            return
         html = self.find_songs_in_page(html)
         navigation = html.find_all("div", "pagenav tf_clear tf_box tf_textr tf_clearfix")
         if len(navigation) > 0:
@@ -86,6 +84,8 @@ class Stixoi():
                 if page.text in ['2', '3', '4']:
                     url_next = page.get('href')
                     html = self.get_html(url_next)
+                    if not html:
+                        continue
                     self.find_songs_in_page(html)
 
     def find_songs_in_page(self, html):
@@ -96,12 +96,15 @@ class Stixoi():
         return html
 
     def get_html(self, url):
-        req = self.session.get(url, timeout=10)
-        if req.status_code != 200:
-            print(f'Error: {req.status_code}')
+        try:
+            req = self.session.get(url, timeout=15)
+        except RequestException as exc:
+            print(f'Error fetching {url}: {exc}')
             return False
-        else:
-            return req.text
+        if req.status_code != 200:
+            print(f'Error {req.status_code} fetching {url}')
+            return False
+        return req.text
 
     def search_parser(self):
         self.search_songs()
@@ -185,6 +188,8 @@ class Stixoi():
 
         url = score_results[-1]['url']
         html_lyrics = self.get_html(url)
+        if not html_lyrics:
+            return
         html_lyrics = BeautifulSoup(html_lyrics, 'lxml')
         details = html_lyrics.find('div', 'details')
         det = details.find_all(rel="tag")
