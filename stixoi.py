@@ -1,27 +1,31 @@
 #!/usr/bin/python
 
 from bs4 import BeautifulSoup
-import requests
+from PyQt6.QtCore import QEventLoop, QTimer, QUrl, qFormatLogMessage, qInstallMessageHandler
+from PyQt6.QtWebEngineCore import QWebEnginePage
+from PyQt6.QtWidgets import QApplication
 import dbus
+import sys
 from operator import itemgetter
+
+
+def qt_message_handler(level, context, message):
+    # Ignore only these graphics and ad messages when loading pages without a window.
+    if message in (
+        'GBM is not supported with the current configuration. '
+        'Fallback to Vulkan rendering in Chromium.',
+        'Failed to create WebGPU Context Provider',
+        'Uncaught TagError: adsbygoogle.push() error: No slot size for availableWidth=0',
+    ):
+        return
+    print(qFormatLogMessage(level, context, message), file=sys.stderr)
 
 
 class Stixoi():
     def __init__(self):
-        self.session = requests.Session()
-        self.session.headers.update(
-            {
-                'User-Agent': (
-                    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
-                    '(KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36'
-                ),
-                'Accept': (
-                    'text/html,application/xhtml+xml,application/xml;q=0.9,'
-                    'image/avif,image/webp,*/*;q=0.8'
-                ),
-                'Accept-Language': 'el-GR,el;q=0.9,en;q=0.8',
-            }
-        )
+        # Reuse the same browser session so that verification also covers the lyrics page.
+        self.app = QApplication.instance() or QApplication(['stixoi', '-platform', 'offscreen'])
+        self.page = QWebEnginePage()
         self.url = 'https://www.greekstixoi.gr/?s='
         self.now_playing()
         self.search_parser()
@@ -106,13 +110,32 @@ class Stixoi():
             self.songs.append(song)
         return html
 
-    def get_html(self, url):
-        req = self.session.get(url, timeout=10)
-        if req.status_code != 200:
-            print(f'Error: {req.status_code}')
-            return False
-        else:
-            return req.text
+    def get_html(self, url) -> str:
+        loop = QEventLoop()
+        html = None
+
+        def html_ready(content):
+            nonlocal html
+            html = content
+            loop.quit()
+
+        def loaded(ok):
+            if not ok:
+                loop.quit()
+                return
+            # If the site verifies the browser, wait for JavaScript to load the real page.
+            if self.page.url().path() != '/__browser-challenge':
+                self.page.toHtml(html_ready)
+
+        self.page.loadFinished.connect(loaded)
+        # Stop waiting if the site never redirects.
+        QTimer.singleShot(20000, loop.quit)
+        self.page.load(QUrl(url))
+        loop.exec()
+        self.page.loadFinished.disconnect(loaded)
+        if not html:
+            raise SystemExit(f'Αποτυχία φόρτωσης της σελίδας {url}')
+        return html
 
     def search_parser(self):
         self.search_songs()
@@ -215,7 +238,11 @@ class Stixoi():
         print(f"|Συνθέτης: {synthetis}")
         print(f"|Δίσκος: {score_results[-1]['album']}")
         print('--------------------------------------\n')
-        print(html_lyrics.find('div', 'lyrics').text)
+        lyrics = html_lyrics.find('div', 'lyrics')
+        # Remove ad blocks so that their suggestions don't appear between verses.
+        for ad in lyrics.select('ins.adsbygoogle'):
+            ad.decompose()
+        print(lyrics.text)
         print(f'\nURL κομματιού: {url}')
 
     def remove_accents(self, word):
@@ -237,4 +264,5 @@ class Stixoi():
 
 
 if __name__ == '__main__':
+    qInstallMessageHandler(qt_message_handler)
     app = Stixoi()
